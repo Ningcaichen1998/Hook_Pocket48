@@ -25,6 +25,10 @@ import android.widget.TextView;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.Map;
+import java.util.Set;
 
 public class MainActivity extends Activity {
 
@@ -58,6 +62,10 @@ public class MainActivity extends Activity {
     private ImageView bgView;
     private View scrim;
     private TextView bgStatusText;
+
+    // 极简观看分组状态
+    private final Map<String, Switch> cleanSwitches = new LinkedHashMap<String, Switch>();
+    private boolean cleanSuppress;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -198,6 +206,43 @@ public class MainActivity extends Activity {
                         prefs.edit().putBoolean(KEY_MSG_REVOKE, c).apply();
                     }
                 }));
+
+        // ===== 极简观看（原 p48clean 模块，已并入） =====
+        final Set<String> cleanGroups = new LinkedHashSet<String>(CleanConfig.load(this));
+
+        content.addView(buildSectionHeader("🧹 极简观看 · 直播界面裁剪"));
+
+        content.addView(buildFeatureCard("🎛️", "开启极简观看", "按控件 id 精确隐藏直播间的杂乱元素",
+                prefs.getBoolean(CleanConfig.KEY_ENABLED, false), new CompoundButton.OnCheckedChangeListener() {
+                    @Override public void onCheckedChanged(CompoundButton v, boolean c) {
+                        prefs.edit().putBoolean(CleanConfig.KEY_ENABLED, c).apply();
+                    }
+                }));
+
+        content.addView(buildCleanCard("__preset__", "✨", "一键极简（推荐）", "只留视频、聊天、输入框和关闭按钮",
+                isPreset(cleanGroups), new CompoundButton.OnCheckedChangeListener() {
+                    @Override public void onCheckedChanged(CompoundButton v, boolean c) {
+                        if (cleanSuppress) return;
+                        saveCleanGroups(c ? CleanConfig.presetSet() : new LinkedHashSet<String>());
+                    }
+                }));
+
+        for (final String[] g : CleanConfig.GROUPS) {
+            final String key = g[0];
+            content.addView(buildCleanCard(key, cleanEmoji(key), g[1], g[2], cleanGroups.contains(key),
+                    new CompoundButton.OnCheckedChangeListener() {
+                        @Override public void onCheckedChanged(CompoundButton v, boolean c) {
+                            if (cleanSuppress) return;
+                            Set<String> cur = new LinkedHashSet<String>(CleanConfig.load(MainActivity.this));
+                            if (c) {
+                                cur.add(key);
+                            } else {
+                                cur.remove(key);
+                            }
+                            saveCleanGroups(cur);
+                        }
+                    }));
+        }
 
         TextView tip = new TextView(this);
         tip.setText("修改开关后，重启口袋48（或重启手机）生效");
@@ -374,6 +419,117 @@ public class MainActivity extends Activity {
 
         card.setLayoutParams(cardLp);
         return card;
+    }
+
+    // ===== 极简观看分组卡片 =====
+    private View buildCleanCard(final String key, String emoji, String title, String subtitle,
+                                boolean checked, final CompoundButton.OnCheckedChangeListener listener) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(dp(16), dp(14), dp(14), dp(14));
+        card.setBackground(roundBg(0xFFFFFFFF, dp(18)));
+        card.setElevation(dp(3));
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cardLp.topMargin = dp(12);
+
+        TextView icon = new TextView(this);
+        icon.setText(emoji);
+        icon.setTextSize(20);
+        icon.setGravity(Gravity.CENTER);
+        icon.setBackground(roundBg(C_ICON_BG, dp(22)));
+        card.addView(icon, new LinearLayout.LayoutParams(dp(44), dp(44)));
+
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams colLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        colLp.leftMargin = dp(14);
+        card.addView(col, colLp);
+
+        TextView t = new TextView(this);
+        t.setText(title);
+        t.setTextSize(16);
+        t.setTextColor(C_TITLE);
+        t.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        col.addView(t);
+
+        TextView s = new TextView(this);
+        s.setText(subtitle);
+        s.setTextSize(12);
+        s.setTextColor(C_SUB);
+        s.setPadding(0, dp(2), 0, 0);
+        col.addView(s);
+
+        final Switch sw = new Switch(this);
+        sw.setChecked(checked);
+        sw.setClickable(false);
+        sw.setThumbTintList(new ColorStateList(
+                new int[][]{{android.R.attr.state_checked}, {}},
+                new int[]{Color.WHITE, 0xFFF4F4F4}));
+        sw.setTrackTintList(new ColorStateList(
+                new int[][]{{android.R.attr.state_checked}, {}},
+                new int[]{C_PRIMARY, 0xFFD9D9DE}));
+        sw.setOnCheckedChangeListener(listener);
+        card.addView(sw);
+
+        card.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                sw.toggle();
+            }
+        });
+
+        card.setLayoutParams(cardLp);
+        cleanSwitches.put(key, sw);
+        return card;
+    }
+
+    private TextView buildSectionHeader(String text) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(13);
+        tv.setTextColor(C_PRIMARY);
+        tv.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        tv.setPadding(0, dp(20), 0, dp(2));
+        return tv;
+    }
+
+    private void saveCleanGroups(Set<String> groups) {
+        CleanConfig.save(this, groups);
+        cleanSuppress = true;
+        for (Map.Entry<String, Switch> e : cleanSwitches.entrySet()) {
+            if ("__preset__".equals(e.getKey())) {
+                e.getValue().setChecked(isPreset(groups));
+            } else {
+                e.getValue().setChecked(groups.contains(e.getKey()));
+            }
+        }
+        cleanSuppress = false;
+    }
+
+    private boolean isPreset(Set<String> g) {
+        return g.size() == CleanConfig.PRESET.length && g.containsAll(CleanConfig.presetSet());
+    }
+
+    private String cleanEmoji(String key) {
+        if ("header_avatar".equals(key)) return "👤";
+        if ("header_extra".equals(key)) return "📊";
+        if ("rank".equals(key)) return "🏅";
+        if ("event_icon".equals(key)) return "🛍️";
+        if ("gift_fx".equals(key)) return "🎁";
+        if ("join_notice".equals(key)) return "🎉";
+        if ("danmaku".equals(key)) return "💬";
+        if ("chat_area".equals(key)) return "🗨️";
+        if ("bottom_extra".equals(key)) return "🎛️";
+        if ("bottom_all".equals(key)) return "⬇️";
+        if ("more_panel".equals(key)) return "⚙️";
+        if ("replay".equals(key)) return "⏯️";
+        if ("pk_ktv".equals(key)) return "🎤";
+        if ("panels".equals(key)) return "🧩";
+        if ("float_widget".equals(key)) return "🪧";
+        if ("close_btn".equals(key)) return "❌";
+        if ("danmu_input".equals(key)) return "⌨️";
+        return "🔘";
     }
 
     // ===== 工具方法 =====

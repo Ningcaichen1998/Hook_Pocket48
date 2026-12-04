@@ -30,12 +30,14 @@ public class ConfigProvider extends ContentProvider {
         String[] keys = {
             "play_flow", "nick_min", "glass_bottom", "enter_room_no_follow",
             "contribution_value", "contribution_rmb", "skip_splash_ad", "auto_checkin",
-            "msg_time_sec", "msg_text_time", "msg_anti_revoke"
+            "msg_time_sec", "msg_text_time", "msg_anti_revoke", "clean_enabled"
         };
         for (String k : keys) {
-            boolean def = !"msg_text_time".equals(k); // msg_text_time 默认 false，其余默认 true
+            boolean def = !"msg_text_time".equals(k) && !"clean_enabled".equals(k); // msg_text_time、clean_enabled 默认 false，其余默认 true
             c.addRow(new Object[]{k, String.valueOf(sp.getBoolean(k, def))});
         }
+        // clean_groups：字符串配置（未保存过时返回推荐预设）
+        c.addRow(new Object[]{"clean_groups", CleanConfig.loadSerialized(getContext())});
         return c;
     }
 

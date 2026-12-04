@@ -23,10 +23,12 @@ import android.widget.TextView;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.text.SimpleDateFormat;
+import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
@@ -178,6 +180,8 @@ public class MainHook implements IXposedHookLoadPackage {
             hookAntiRevoke(lp);
             hookChannelAntiRevoke(lp);
         }
+        // 极简观看：无条件注册，开关在 Activity 生命周期回调时通过 ContentProvider 动态读取（改开关即时生效）
+        hookCleanWatch(lp);
     }
 
     /** 去流量弹框：直接触发播放回调，跳过弹框 */
@@ -1551,5 +1555,300 @@ public class MainHook implements IXposedHookLoadPackage {
             XposedBridge.log("[pocket48] getNickEditText error: " + t);
         }
         return null;
+    }
+
+    // ============ 极简观看（原 p48clean 模块，已并入主模块） ============
+
+    private static volatile boolean sCleanLoaded = false;
+
+    /**
+     * 按 view id 隐藏直播页杂乱元素。配置经 ContentProvider 动态读取（clean_enabled 总开关 + clean_groups 分组集合），
+     * 改开关即时生效。注意：<clinit> 不能碰 Handler/Looper，否则模块类加载失败（LSPosed 报 Failed to load class）。
+     */
+    private void hookCleanWatch(XC_LoadPackage.LoadPackageParam lp) {
+        try {
+            hookCleanSetVisibility();
+            hookCleanActivity();
+            XposedBridge.log("[pocket48] clean watch loaded");
+        } catch (Throwable t) {
+            XposedBridge.log("[pocket48] clean watch init failed");
+            XposedBridge.log(t);
+        }
+    }
+
+    /** 凡是被配置为隐藏的 id 一律改写成 GONE（防止界面自己又把控件显示出来） */
+    private void hookCleanSetVisibility() {
+        XposedHelpers.findAndHookMethod(View.class, "setVisibility", int.class, new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam param) {
+                try {
+                    if (CleanConfig.isEmpty()) {
+                        return;
+                    }
+                    Object arg = param.args[0];
+                    if (!(arg instanceof Integer) || (Integer) arg == View.GONE) {
+                        return;
+                    }
+                    View view = (View) param.thisObject;
+                    if (view == null) {
+                        return;
+                    }
+                    int id = view.getId();
+                    if (id == View.NO_ID) {
+                        if (CleanConfig.isHiddenClass(view.getClass().getName())) {
+                            param.args[0] = View.GONE;
+                        }
+                        return;
+                    }
+                    if (CleanConfig.isHiddenName(CleanConfig.nameOf(view.getResources(), id))) {
+                        param.args[0] = View.GONE;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
+    private void hookCleanActivity() {
+        XposedHelpers.findAndHookMethod(Activity.class, "onCreate", android.os.Bundle.class, new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                try {
+                    Activity a = (Activity) param.thisObject;
+                    if (a == null) {
+                        return;
+                    }
+                    ensureCleanConfig(a);
+                    scheduleClean(a);
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+
+        XposedHelpers.findAndHookMethod(Activity.class, "onResume", new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                try {
+                    Activity a = (Activity) param.thisObject;
+                    if (a == null) {
+                        return;
+                    }
+                    ensureCleanConfig(a);
+                    if (isLiveActivity(a)) {
+                        reloadCleanConfig(a);
+                    }
+                    scheduleClean(a);
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
+    private static boolean isLiveActivity(Activity a) {
+        String n = a.getClass().getName();
+        return n != null && n.startsWith("com.pocket.snh48.live.ui.play");
+    }
+
+    private static void scheduleClean(Activity a) {
+        if (!isLiveActivity(a)) {
+            return;
+        }
+        try {
+            View decor = a.getWindow().getDecorView();
+            decor.postDelayed(new CleanApplyTask(a), 150L);
+        } catch (Throwable t) {
+            XposedBridge.log("[pocket48] clean schedule failed: " + t);
+        }
+    }
+
+    private void ensureCleanConfig(Context ctx) {
+        if (sCleanLoaded) {
+            return;
+        }
+        reloadCleanConfig(ctx);
+    }
+
+    /** 用 ContentProvider 读设置进程写入的分组（避免 XSharedPreferences 读不到新值） */
+    private void reloadCleanConfig(Context ctx) {
+        try {
+            if (ctx == null) {
+                return;
+            }
+            if (!readSwitch(ctx, CleanConfig.KEY_ENABLED, false)) {
+                CleanConfig.setEnabled(Collections.<String>emptySet());
+                sCleanLoaded = true;
+                return;
+            }
+            Set<String> groups = CleanConfig.parse(readCleanGroups(ctx));
+            CleanConfig.setEnabled(groups);
+            sCleanLoaded = true;
+            XposedBridge.log("[pocket48] clean config=" + CleanConfig.debugHidden());
+        } catch (Throwable t) {
+            XposedBridge.log("[pocket48] clean reload failed: " + t);
+        }
+    }
+
+    private static String readCleanGroups(Context ctx) {
+        try {
+            Cursor c = ctx.getContentResolver().query(
+                    Uri.parse("content://com.pocket48.hook.config"), null, null, null, null);
+            if (c != null) {
+                try {
+                    int ki = c.getColumnIndex("key");
+                    int vi = c.getColumnIndex("value");
+                    while (c.moveToNext()) {
+                        if (CleanConfig.KEY_GROUPS.equals(c.getString(ki))) {
+                            String v = c.getString(vi);
+                            return v == null ? "" : v;
+                        }
+                    }
+                } finally {
+                    c.close();
+                }
+            }
+        } catch (Throwable t) {
+            XposedBridge.log("[pocket48] read clean groups error: " + t);
+        }
+        return "";
+    }
+
+    /** 周期性重扫视图树：xml 默认可见的控件、被界面重新显示出来的控件都能被收掉 */
+    private static final class CleanApplyTask implements Runnable {
+        private final Activity activity;
+        private int ticks;
+
+        CleanApplyTask(Activity activity) {
+            this.activity = activity;
+        }
+
+        @Override
+        public void run() {
+            try {
+                if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+                    return;
+                }
+                applyClean(activity);
+                // dumpCleanTree(activity); // 调试：如需 dump 视图树核对 id，取消注释
+                if (++ticks < 900) { // 约 10 分钟
+                    View decor = activity.getWindow().getDecorView();
+                    decor.postDelayed(this, 700L);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static void applyClean(Activity a) {
+        if (CleanConfig.isEmpty()) {
+            return;
+        }
+        View root = null;
+        try {
+            root = a.getWindow().getDecorView();
+        } catch (Throwable ignored) {
+        }
+        walkClean(root, 0);
+    }
+
+    private static void walkClean(View v, int depth) {
+        if (v == null || depth > 40) {
+            return;
+        }
+        try {
+            if (CleanConfig.isHiddenClass(v.getClass().getName())) {
+                if (v.getVisibility() != View.GONE) {
+                    v.setVisibility(View.GONE);
+                }
+                return;
+            }
+            int id = v.getId();
+            if (id != View.NO_ID) {
+                String name = CleanConfig.nameOf(v.getResources(), id);
+                if (CleanConfig.isHiddenName(name)) {
+                    if (v.getVisibility() != View.GONE) {
+                        v.setVisibility(View.GONE);
+                    }
+                    return; // 容器已隐藏，不必再往下走
+                }
+            }
+            if (v instanceof ViewGroup) {
+                ViewGroup g = (ViewGroup) v;
+                int n = g.getChildCount();
+                for (int i = 0; i < n; i++) {
+                    walkClean(g.getChildAt(i), depth + 1);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 调试：把直播页当前视图树写到应用自己的目录，便于核对还有哪些控件没被隐藏 */
+    private static void dumpCleanTree(Activity a) {
+        try {
+            StringBuilder sb = new StringBuilder(32768);
+            sb.append("activity=").append(a.getClass().getName()).append('\n');
+            sb.append("hidden=").append(CleanConfig.debugHidden()).append('\n');
+            dumpCleanView(a.getWindow().getDecorView(), 0, sb);
+
+            String path = null;
+            try {
+                java.io.File dir = a.getExternalFilesDir(null);
+                if (dir != null) {
+                    path = writeCleanFile(new java.io.File(dir, "p48clean_tree.txt"), sb.toString());
+                }
+            } catch (Throwable ignored) {
+            }
+            if (path == null) {
+                path = writeCleanFile(new java.io.File(a.getFilesDir(), "p48clean_tree.txt"), sb.toString());
+            }
+            XposedBridge.log("[pocket48] clean tree -> " + path + " (" + sb.length() + " chars)");
+        } catch (Throwable t) {
+            XposedBridge.log("[pocket48] clean dump failed: " + t);
+        }
+    }
+
+    private static String writeCleanFile(java.io.File f, String content) throws java.io.IOException {
+        java.io.FileWriter w = new java.io.FileWriter(f, false);
+        try {
+            w.write(content);
+        } finally {
+            w.close();
+        }
+        return f.getAbsolutePath();
+    }
+
+    private static void dumpCleanView(View v, int depth, StringBuilder sb) {
+        if (v == null || depth > 40) {
+            return;
+        }
+        for (int i = 0; i < depth; i++) {
+            sb.append("  ");
+        }
+        int id = v.getId();
+        sb.append(v.getClass().getSimpleName());
+        sb.append(" id=").append(id == View.NO_ID ? "-" : CleanConfig.nameOf(v.getResources(), id));
+        sb.append(" vis=").append(v.getVisibility());
+        sb.append(" shown=").append(v.isShown() ? 1 : 0);
+        try {
+            int[] loc = new int[2];
+            v.getLocationOnScreen(loc);
+            sb.append(" box=").append(loc[0]).append(',').append(loc[1]).append(',')
+                    .append(v.getWidth()).append('x').append(v.getHeight());
+        } catch (Throwable ignored) {
+        }
+        if (v instanceof android.widget.TextView) {
+            CharSequence t = ((android.widget.TextView) v).getText();
+            if (t != null && t.length() > 0) {
+                sb.append(" text=").append(t.length() > 20 ? t.subSequence(0, 20) : t);
+            }
+        }
+        sb.append('\n');
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            int n = g.getChildCount();
+            for (int i = 0; i < n; i++) {
+                dumpCleanView(g.getChildAt(i), depth + 1, sb);
+            }
+        }
     }
 }

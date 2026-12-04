@@ -1,4 +1,4 @@
-package com.pocket48.clean;
+package com.pocket48.hook;
 
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -15,17 +15,20 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 配置与「视图 id -> 分组」映射表。
+ * 「极简观看」配置与「视图 id -> 分组」映射表（原 p48clean 模块，已并入主模块）。
  * id 名来自口袋48 7.1.44 (26092001) 的 res/layout/activity_live_play.xml 及其 include 的子布局，
  * 并且都在真机直播页的视图树 dump 里核对过。
  */
 public final class CleanConfig {
 
+    /** 目标应用包名 */
     public static final String PKG = "com.pocket.snh48.activity";
-    public static final String MODULE_PKG = "com.pocket48.clean";
-    public static final String PREFS = "clean_config";
-    public static final String KEY_GROUPS = "enabled_groups";
-    public static final String AUTHORITY = "com.pocket48.clean.config";
+    /** 配置所在 SharedPreferences（与主模块共用 "config"） */
+    public static final String PREFS = "config";
+    /** 分组集合 key（逗号分隔的组名） */
+    public static final String KEY_GROUPS = "clean_groups";
+    /** 总开关 key */
+    public static final String KEY_ENABLED = "clean_enabled";
 
     /** 分组 id、标题、说明 */
     public static final String[][] GROUPS = new String[][]{
@@ -253,5 +256,15 @@ public final class CleanConfig {
     public static void save(Context ctx, Set<String> groups) {
         SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         sp.edit().putString(KEY_GROUPS, serialize(groups)).apply();
+    }
+
+    public static boolean isEnabled(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        return sp.getBoolean(KEY_ENABLED, false);
+    }
+
+    public static void setEnabledFlag(Context ctx, boolean on) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        sp.edit().putBoolean(KEY_ENABLED, on).apply();
     }
 }

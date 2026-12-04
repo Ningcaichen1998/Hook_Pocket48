@@ -12,8 +12,9 @@
 8. **自动每日签到** —— 每日第一次启动自动完成签到（领取鸡翅/成长值）。
 9. **消息时间精确到秒** —— 聊天消息的发送时间显示精确到秒。
 10. **消息防撤回** —— 对方撤回的消息保留不消失。
+11. **极简观看（直播界面裁剪）** —— 按控件 id 精确隐藏直播间的榜单、活动图标、礼物特效、进场飘屏、底栏杂项、功能浮层等杂乱元素，只留下视频、聊天和输入框。
 
-十项功能均提供**可视化设置界面**，可独立开关。
+以上功能均提供**可视化设置界面**，可独立开关。
 
 ## 适配版本
 
@@ -176,33 +177,29 @@ hook_module/
 ├── assets/
 │   └── xposed_init            # 入口类声明：com.pocket48.hook.MainHook
 ├── java/com/pocket48/hook/
-│   ├── MainHook.java          # IXposedHookLoadPackage 入口，条件注入六个 hook
-│   └── MainActivity.java      # 设置界面（六个开关 + SharedPreferences）
+│   ├── MainHook.java          # IXposedHookLoadPackage 入口，按开关条件注入各功能 hook
+│   ├── MainActivity.java      # 设置界面（功能开关 + 背景图）
+│   ├── ConfigProvider.java    # 配置跨进程共享 Provider
+│   └── CleanConfig.java       # 极简观看「视图 id -> 分组」映射表与配置读写
 ├── build.sh                   # 一键构建脚本
 └── build/                     # 构建产物（可删除，重新 build.sh 会重建）
 ```
 
 ---
 
-## 附属模块：`p48clean`（口袋48 · 极简观看）
+## 极简观看（直播界面裁剪，已并入主模块）
 
-仓库内另有一个独立的 LSPosed 模块，位于 [`p48clean/`](p48clean/) 目录，包名 `com.pocket48.clean`，与主模块（`com.pocket48.hook`）互不干扰、可单独编译安装。
+原独立模块 `p48clean`（包名 `com.pocket48.clean`）的功能现已**并入本模块**，与其余功能共享同一设置界面，无需再单独编译安装（旧的 `p48clean/` 目录已移除）。
 
 - **定位**：按控件 `view id` 精确隐藏直播间（`com.pocket.snh48.live.ui.play.*`）里的杂乱元素——榜单、活动图标、礼物特效、进场飘屏、底栏杂项、功能浮层等，只留下视频、聊天和输入框，实现「极简观看」。
 - **特点**：
   - 分组式开关（17 组：头像昵称、头部杂项、榜单、活动商城、礼物特效、进场飘屏、弹幕、聊天区、底栏杂项、整条底栏、更多面板、回放控件、PK/KTV、功能浮层、挂件横幅、关闭按钮、输入框），并有「一键极简」预设。
   - 通过 `View#setVisibility` Hook + 直播页视图树周期性重扫，双保险防止界面把控件重新显示出来。
-  - 自带 Xposed API 桩（`stubs/`），构建时不依赖外部 `xposed-api.jar`。
-  - 设置界面全部用系统控件代码构建，不依赖 AndroidX。
-- **构建**：自包含的 Linux 构建脚本（`aapt + javac + d8.jar + zipalign + apksigner`）：
-
-  ```bash
-  cd p48clean && bash build.sh
-  ```
-
-  > 需先按脚本内路径准备好 `aapt`、`d8.jar`、`android.jar`（脚本默认为 `/workspace/sdk/...`，按实际环境修改）。
+  - 设置界面新增「🧹 极简观看 · 直播界面裁剪」分组。
+- **开关说明**：
+  - 总开关「开启极简观看」（`clean_enabled`）默认关闭；开启后「一键极简」预设默认隐藏除视频/聊天/输入框/关闭按钮外的元素。
+  - 17 组细项开关实时写入配置（`clean_groups`），改完重新进入直播间生效（无需重启）。
 - **目标版本**：口袋48 7.1.44（26092001）。
-- **注意**：若与主模块同时启用，两者对同一控件的修改可能互相覆盖，建议只启用其一。
 
 ---
 
